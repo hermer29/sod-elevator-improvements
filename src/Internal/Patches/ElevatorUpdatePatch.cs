@@ -1,5 +1,5 @@
-﻿using HarmonyLib;
-using Il2CppSystem.Collections.Generic;
+﻿using System.Collections.Generic;
+using HarmonyLib;
 using UnityEngine;
 
 using Exception = System.Exception;
@@ -9,18 +9,22 @@ namespace Hermer29.ElevatorImprovements;
 [HarmonyPatch(typeof(Elevator), "ElevatorUpdate")]
 class ElevatorUpdatePatch
 {
+	private static Dictionary<Elevator, bool> isBeginningToOpenTheDoor = new();
+
 	[HarmonyPrefix]
     static bool Prefix(Elevator __instance, ref bool __runOriginal)
     {
 	    __runOriginal = false;
         try
-		{
+        {
+	        if (!isBeginningToOpenTheDoor.ContainsKey(__instance))
+		        isBeginningToOpenTheDoor[__instance] = false;
 			if (!__instance.inTransit && __instance.calls.Count > 0)
 			{
 				// Find the latest lift call
 				float num = float.PositiveInfinity;
 				int key = __instance.currentFloor;
-				foreach (KeyValuePair<int, List<Elevator.ElevatorCall>> keyValuePair in __instance.calls)
+				foreach (Il2CppSystem.Collections.Generic.KeyValuePair<int, Il2CppSystem.Collections.Generic.List<Elevator.ElevatorCall>> keyValuePair in __instance.calls)
 				{
 					foreach (Elevator.ElevatorCall elevatorCall in keyValuePair.Value)
 					{
@@ -95,107 +99,127 @@ class ElevatorUpdatePatch
 	    {
 		    if (num4 > 0.005f)
 		    {
-			    __instance.isMoving = true;
-			    if (num4 >= __instance.preset.accelerateWhileThisFarAway)
+			    WhenMoving(__instance, num4);
+		    }
+		    // Almost arrived
+		    if (num4 is > 0.005f and < 3f && !isBeginningToOpenTheDoor[__instance])
+		    {
+			    isBeginningToOpenTheDoor[__instance] = true;
+			    OpenTheDoorBeforeArrival(__instance);
+			    return;
+		    }
+			if (num4 < 0.005f)
+		    {
+			    // Arrival
+			    __instance.currentSpeed = 0f;
+			    __instance.reachedSpeed = 0f;
+			    isBeginningToOpenTheDoor[__instance] = false;
+		    
+			    if (__instance.calls.ContainsKey(__instance.currentFloor))
 			    {
-				    if (__instance.currentSpeed < __instance.preset.elevatorMaxSpeed)
+				    __instance.calls.Remove(__instance.currentFloor);
+				    if (__instance.isMoving)
 				    {
-					    __instance.currentSpeed += __instance.preset.elevatorAcceleration * Time.deltaTime;
-					    __instance.currentSpeed = Mathf.Clamp(__instance.currentSpeed, 0f,
-						    __instance.preset.elevatorMaxSpeed);
-					    __instance.reachedSpeed = __instance.currentSpeed;
+					    AudioController.Instance.PlayWorldOneShot(AudioControls.Instance.elevatorDing,
+						    Player.Instance, __instance.elevatorFloors[__instance.currentFloor].door.node,
+						    __instance.elevatorFloors[__instance.currentFloor].door.controller.transform.position,
+						    null, null, 1f, null, false, null, false);
+					    __instance.isMoving = false;
+				    }
+
+			    
+
+				    if (__instance.calls.Count > 0)
+				    {
+					    // Trying to remove delay before starting movement
+					    // __instance.liftTimer = __instance.preset.liftDelay;
 				    }
 			    }
 			    else
 			    {
-				    __instance.currentSpeed = Mathf.Lerp(__instance.reachedSpeed, 0.15f,
-					    1f - num4 / __instance.preset.accelerateWhileThisFarAway);
+				    __instance.SetInTransit(false);
 			    }
+		    }
+	    }
+    }
 
+    private static bool WhenMoving(Elevator __instance, float num4)
+    {
+	    __instance.isMoving = true;
+	    if (num4 >= __instance.preset.accelerateWhileThisFarAway)
+	    {
+		    if (__instance.currentSpeed < __instance.preset.elevatorMaxSpeed)
+		    {
+			    __instance.currentSpeed += __instance.preset.elevatorAcceleration * Time.deltaTime;
+			    __instance.currentSpeed = Mathf.Clamp(__instance.currentSpeed, 0f,
+				    __instance.preset.elevatorMaxSpeed);
+			    __instance.reachedSpeed = __instance.currentSpeed;
+		    }
+	    }
+	    else
+	    {
+		    __instance.currentSpeed = Mathf.Lerp(__instance.reachedSpeed, 0.15f,
+			    1f - num4 / __instance.preset.accelerateWhileThisFarAway);
+	    }
+
+	    if (__instance.spawnedObject != null)
+	    {
+		    __instance.spawnedObject.transform.position = Vector3.MoveTowards(
+			    __instance.spawnedObject.transform.position,
+			    new Vector3(__instance.spawnedObject.transform.position.x, __instance.desiredY,
+				    __instance.spawnedObject.transform.position.z),
+			    __instance.currentSpeed * Time.deltaTime);
+	    }
+
+	    if (Player.Instance.currentVehicle == __instance.spawnedObject.transform ||
+	        Vector3.Distance(Player.Instance.transform.position,
+		        __instance.spawnedObject.transform.position) <= 4f)
+	    {
+		    SessionData.Instance.ExecuteSyncPhysics(SessionData.PhysicsSyncType.onPlayerMovement);
+	    }
+
+	    __instance.UpdateCables();
+	    Vector3Int v =
+		    CityData.Instance.RealPosToPathmapIncludingZ(__instance.spawnedObject.transform.position);
+	    int num5 = Mathf.FloorToInt((float)v.z);
+	    if (num5 == __instance.currentFloor)
+	    {
+		    return true;
+	    }
+
+	    __instance.currentFloor = num5;
+	    var enumerator3 = PathFinder.Instance.tileMap[v].nodes;
+	    foreach (var newNode in enumerator3)
+	    {
+		    if (newNode.room != null)
+		    {
 			    if (__instance.spawnedObject != null)
 			    {
-				    __instance.spawnedObject.transform.position = Vector3.MoveTowards(
-					    __instance.spawnedObject.transform.position,
-					    new Vector3(__instance.spawnedObject.transform.position.x, __instance.desiredY,
-						    __instance.spawnedObject.transform.position.z),
-					    __instance.currentSpeed * Time.deltaTime);
+				    __instance.spawnedObject.SetParent(newNode.room.transform, true);
+				    break;
 			    }
 
-			    if (Player.Instance.currentVehicle == __instance.spawnedObject.transform ||
-			        Vector3.Distance(Player.Instance.transform.position,
-				        __instance.spawnedObject.transform.position) <= 4f)
-			    {
-				    SessionData.Instance.ExecuteSyncPhysics(SessionData.PhysicsSyncType.onPlayerMovement);
-			    }
-
-			    __instance.UpdateCables();
-			    Vector3Int v =
-				    CityData.Instance.RealPosToPathmapIncludingZ(__instance.spawnedObject.transform.position);
-			    int num5 = Mathf.FloorToInt((float)v.z);
-			    if (num5 == __instance.currentFloor)
-			    {
-				    return;
-			    }
-
-			    __instance.currentFloor = num5;
-			    var enumerator3 = PathFinder.Instance.tileMap[v].nodes;
-			    foreach (var newNode in enumerator3)
-			    {
-				    if (newNode.room != null)
-				    {
-					    if (__instance.spawnedObject != null)
-					    {
-						    __instance.spawnedObject.SetParent(newNode.room.transform, true);
-						    break;
-					    }
-
-					    break;
-				    }
-			    }
-
-			    return;
+			    break;
 		    }
+	    }
 
-		    __instance.currentSpeed = 0f;
-		    __instance.reachedSpeed = 0f;
+	    return false;
+    }
 
-		    // Arrival
-		    if (__instance.calls.ContainsKey(__instance.currentFloor))
+    private static void OpenTheDoorBeforeArrival(Elevator __instance)
+    {
+	    // Open doors
+	    if (__instance.elevatorFloors != null &&
+	        __instance.elevatorFloors.ContainsKey(__instance.currentDestination) &&
+	        __instance.elevatorFloors[__instance.currentDestination].door != null)
+	    {
+		    try
 		    {
-			    __instance.calls.Remove(__instance.currentFloor);
-			    if (__instance.isMoving)
-			    {
-				    AudioController.Instance.PlayWorldOneShot(AudioControls.Instance.elevatorDing,
-					    Player.Instance, __instance.elevatorFloors[__instance.currentFloor].door.node,
-					    __instance.elevatorFloors[__instance.currentFloor].door.controller.transform.position,
-					    null, null, 1f, null, false, null, false);
-				    __instance.isMoving = false;
-			    }
-
-			    // Open doors
-			    if (__instance.elevatorFloors != null &&
-			        __instance.elevatorFloors.ContainsKey(__instance.currentFloor) &&
-			        __instance.elevatorFloors[__instance.currentFloor].door != null)
-			    {
-				    try
-				    {
-					    NotifyInteractionForActionWithName(__instance, "Open");
-				    }
-				    catch
-				    {
-					    Game.Log("Unable to open elevator door!", 2);
-				    }
-			    }
-
-			    if (__instance.calls.Count > 0)
-			    {
-				    // Trying to remove delay before starting movement
-				    // __instance.liftTimer = __instance.preset.liftDelay;
-			    }
+			    NotifyInteractionForActionWithName(__instance, "Open", __instance.currentDestination);
 		    }
-		    else
+		    catch
 		    {
-			    __instance.SetInTransit(false);
+			    Game.Log("Unable to open elevator door!", 2);
 		    }
 	    }
     }
@@ -243,15 +267,16 @@ class ElevatorUpdatePatch
 		    __instance.currentSpeed / __instance.preset.elevatorMaxSpeed, false);
     }
 
-    private static void NotifyInteractionForActionWithName(Elevator __instance, string actionName)
+    private static void NotifyInteractionForActionWithName(Elevator __instance, string actionName, int? triggerDoorFromFloor = null)
     {
-	    var actions = __instance.elevatorFloors[__instance.currentFloor].door.preset
+	    triggerDoorFromFloor ??= __instance.currentFloor;
+	    var actions = __instance.elevatorFloors[triggerDoorFromFloor.Value].door.preset
 		    .GetActions(0);
 	    foreach (var interactionAction in actions)
 	    {
 		    if (interactionAction.interactionName == actionName)
 		    {
-			    __instance.elevatorFloors[__instance.currentFloor].door
+			    __instance.elevatorFloors[triggerDoorFromFloor.Value].door
 				    .OnInteraction(interactionAction, null, true, 0f);
 		    }
 	    }
